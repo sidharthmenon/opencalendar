@@ -8,6 +8,8 @@ image and restart"; migrations run automatically (see
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-18
+
 ### Added
 - **Remove one attendee from a group meeting** on the Bookings page. The attendee gets a
   cancellation email with your reason and is taken off the calendar event; everyone else stays
