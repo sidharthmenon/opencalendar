@@ -25,6 +25,9 @@ image and restart"; migrations run automatically (see
   stay. On Google Calendar, guests can't see each other unless the event type allows it
   (**Attendees can see each other**), and guests who already replied keep their reply.
 
+### Security
+- Updated `cross-spawn` (7.1.2) and `semver` (6.3.2, 7.8.6) for newly published advisories.
+
 ## [1.3.1] - 2026-11-04
 
 ### Fixed
