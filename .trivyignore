@@ -1,0 +1,7 @@
+# Accepted findings for the Docker image scan (Trivy). Every entry needs a reason and an expiry
+# date; after that date the scan fails again so the entry gets re-checked.
+
+# busybox: heap buffer overflow in wget's FTP resume. Fixed in Alpine busybox 1.38.0-r12, which
+# isn't published for Alpine 3.25 yet; the Dockerfile's `apk upgrade` installs it once it is.
+# The image runs wget only for the HTTP health check against 127.0.0.1, never over FTP.
+CVE-2026-124747 exp:2027-01-31

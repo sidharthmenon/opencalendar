@@ -15,8 +15,9 @@ RUN npm run build
 
 FROM node:24-alpine AS runtime
 # The runtime needs only `node`: drop the bundled package managers (smaller image, and their
-# own dependencies no longer show up in vulnerability scans).
-RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack \
+# own dependencies no longer show up in vulnerability scans). Alpine fixes (e.g. busybox) can
+# land before the node base image is rebuilt, so upgrade OS packages too.
+RUN apk upgrade --no-cache && rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack \
       /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack /opt/yarn* /usr/local/bin/yarn /usr/local/bin/yarnpkg
 WORKDIR /app
 ENV NODE_ENV=production \

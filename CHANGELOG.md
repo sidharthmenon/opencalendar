@@ -27,6 +27,9 @@ image and restart"; migrations run automatically (see
 
 ### Security
 - Updated `cross-spawn` (7.1.2) and `semver` (6.3.2, 7.8.6) for newly published advisories.
+- The Docker image now upgrades its Alpine packages at build time, so OS fixes apply without
+  waiting for a new `node:24-alpine` base. busybox CVE-2026-124747 (wget FTP resume; the image
+  never uses wget over FTP) is accepted in the image scan until 2027-01-31, pending Alpine's fix.
 
 ## [1.3.1] - 2026-11-04
 
