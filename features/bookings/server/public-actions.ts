@@ -11,7 +11,6 @@ import { externalBusyFor } from "@/features/calendars/server/runtime";
 import { cipherFromEnv } from "@/lib/crypto/encryption";
 import { getEnv } from "@/lib/env";
 import { enqueue } from "@/lib/jobs/enqueue";
-import { sealEmail } from "@/lib/jobs/queues";
 import { verifyCaptcha } from "@/lib/security/captcha";
 import { LocationChoiceError, resolveLocation } from "../location";
 import { cancelBookingSchema, type CreateBookingPayload, createBookingSchema, holdSchema } from "../schemas";
@@ -19,8 +18,8 @@ import { answersSchema, type Answers } from "../responses";
 import { bookingRedirectUrl } from "../redirect";
 import { isUsablePrivateLink } from "@/features/event-types/server/private-links";
 import { cancelSeat, findSeat } from "./decisions";
-import { buildBookingEmails } from "./notifications";
 import { BookingFailure, cancelByAttendee, cancelSeriesByAttendee, createBooking, findBookingById, holdSlot } from "./service";
+import { queueSeatLeft } from "./send";
 import { resolveBookingTarget, type TargetKey } from "./targets";
 
 /**
@@ -247,9 +246,7 @@ export async function cancelBookingAction(raw: unknown): Promise<PublicResult> {
             await enqueue("bookingProcess", { bookingId: b.id, event: "cancelled" }, { db: fromDrizzle(tx, sql) });
             return;
           }
-          const cipher = cipherFromEnv(getEnv());
-          const emails = buildBookingEmails({ kind: "cancelled", details: { ...details, booking: b }, seat: cancelledSeat }, getEnv().APP_URL, Date.now());
-          for (const email of emails) await enqueue("emailSend", sealEmail(cipher, email), { db: fromDrizzle(tx, sql) });
+          await queueSeatLeft(tx, { details, booking: b, seat: cancelledSeat, cancelledBy: "attendee" });
         },
       });
       return { ok: true };

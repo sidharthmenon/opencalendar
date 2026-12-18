@@ -181,4 +181,14 @@ describe("seat privacy (EVT-012)", () => {
     expect(host.ics).toBeUndefined();
     for (const e of emails) expect(emailContent.safeParse(e).success).toBe(true);
   });
+
+  it("a seat the host removed is told the host cancelled, and why", () => {
+    const d = seatedDetails();
+    const emails = buildBookingEmails({ kind: "cancelled", details: d, seat: d.attendees[1], cancelledBy: "host", reason: "Double booked" }, APP, NOW);
+    expect(emails.map((e) => e.to)).toEqual(["two@x.test", "ada@x.test"]);
+    const [seat, host] = emails.map((e) => (e.template === "booking-cancelled" ? e.props : null)!);
+    expect(seat).toMatchObject({ cancelledBy: "host", reason: "Double booked", ics: { method: "CANCEL" } });
+    expect(host.ics).toBeUndefined();
+    for (const e of emails) expect(emailContent.safeParse(e).success).toBe(true);
+  });
 });

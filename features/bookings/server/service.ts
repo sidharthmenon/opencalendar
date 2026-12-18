@@ -453,6 +453,8 @@ export async function listHostBookings(db: Database, hostId: string, filter: Hos
     /** The invitee could move it with an emailed link (BKG-010 "Request reschedule"). */
     canRequestReschedule: canRequestReschedule(r.booking, r),
     attendees: attendees.filter((a) => a.bookingId === r.booking.id),
+    /** Group meetings (EVT-012): seats per slot; null for 1:1 bookings. */
+    seatsPerSlot: r.seatsPerSlot,
     /** An external calendar/meeting couldn't be updated for this booking (INT-012). */
     syncFailed: failedIds.has(r.booking.id),
     questionLabels: Object.fromEntries(questions.filter((q) => q.eventTypeId === r.booking.eventTypeId).map((q) => [q.key, q.label])) as Record<string, string>,

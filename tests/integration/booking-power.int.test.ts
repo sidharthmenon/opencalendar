@@ -1,7 +1,7 @@
 import { eq, sql } from "drizzle-orm";
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
 import { attendee, booking, bookingHost, user } from "@/db/schema";
-import { acceptBooking, cancelSeat, rejectBooking, setNoShow } from "@/features/bookings/server/decisions";
+import { acceptBooking, cancelSeat, rejectBooking, removeSeatByHost, setNoShow } from "@/features/bookings/server/decisions";
 import { explainDay } from "@/features/bookings/server/explain";
 import {
   BookingFailure,
@@ -161,6 +161,49 @@ describe("seats (EVT-012)", () => {
     const last = await cancelSeat(db, { uid: a.booking.uid, token: a.token, now: NOW });
     expect(last.bookingCancelled).toBe(true);
     expect(last.booking.status).toBe("cancelled");
+  });
+});
+
+describe("host removes one seat (EVT-012)", () => {
+  beforeEach(() => resetDatabase(db));
+
+  const seated = async (n: number, patch: Record<string, unknown> = {}) => {
+    const s = await setup({ seatsPerSlot: 3, ...patch });
+    const made = [];
+    for (let i = 1; i <= n; i++) made.push(await createBooking(db, { ...s.input, booker: booker(i) }));
+    return made;
+  };
+  const seatEmails = async (bookingId: string) =>
+    (await db.select({ email: attendee.email }).from(attendee).where(eq(attendee.bookingId, bookingId))).map((a) => a.email).sort();
+
+  it("removes one seat, even where attendees may not cancel themselves, and the others stay", async () => {
+    const [a, b] = await seated(2, { disableCancelling: true });
+    expect(await code(cancelSeat(db, { uid: a.booking.uid, token: b.token, now: NOW }))).toBe("NOT_ALLOWED");
+    const out = await removeSeatByHost(db, { hostId: "host1", bookingId: a.booking.id, attendeeId: b.seat!.id, reason: "Double booked", now: NOW });
+    expect(out.bookingCancelled).toBe(false);
+    expect(out.booking).toMatchObject({ status: "accepted", sequence: a.booking.sequence + 1 });
+    expect(await seatEmails(a.booking.id)).toEqual(["b1@example.com"]);
+  });
+
+  it("removing the last seat cancels the meeting as the host, with the reason", async () => {
+    const [a] = await seated(1);
+    const out = await removeSeatByHost(db, { hostId: "host1", bookingId: a.booking.id, attendeeId: a.seat!.id, reason: "Not enough people", now: NOW });
+    expect(out.bookingCancelled).toBe(true);
+    expect(out.booking).toMatchObject({ status: "cancelled", cancelledBy: "host", cancellationReason: "Not enough people" });
+  });
+
+  it("only the host, only seated bookings, only before the meeting ends", async () => {
+    const [a] = await seated(1);
+    await db.insert(user).values({ id: "host2", name: "Bo", email: "bo@example.com", username: "bo", emailVerified: true, timeZone: "UTC" });
+    const remove = (patch: Partial<Parameters<typeof removeSeatByHost>[1]> = {}) =>
+      code(removeSeatByHost(db, { hostId: "host1", bookingId: a.booking.id, attendeeId: a.seat!.id, now: NOW, ...patch }));
+    expect(await remove({ hostId: "host2" })).toBe("NOT_FOUND");
+    expect(await remove({ attendeeId: "nope" })).toBe("NOT_FOUND");
+    expect(await remove({ now: MON_10 + DAY })).toBe("IN_PAST");
+
+    const { input } = await setup();
+    const single = await createBooking(db, input);
+    expect(await code(removeSeatByHost(db, { hostId: "host1", bookingId: single.booking.id, attendeeId: single.attendees[0].id, now: NOW }))).toBe("NOT_ALLOWED");
   });
 });
 

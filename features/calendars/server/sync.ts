@@ -1,5 +1,6 @@
-import { and, eq, inArray } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import { booking, bookingReference, connectedCalendar, credential, destinationCalendar, eventType } from "@/db/schema";
+import { isHostOf } from "@/features/bookings/server/core";
 import { coHosts } from "@/features/bookings/server/notifications";
 import { type BookingDetails, findBookingById } from "@/features/bookings/server/service";
 import { IntegrationError } from "@/lib/integrations/errors";
@@ -56,7 +57,7 @@ async function zoomCredential(deps: IntegrationDeps, userId: string): Promise<st
 }
 
 function eventInput(details: BookingDetails, appHost: string, meetingUrl?: string): CalendarEventInput {
-  const { booking: b, host, attendees } = details;
+  const { booking: b, host, attendees, eventType: et } = details;
   const kind = b.locationKind;
   return {
     uid: `${b.icalUid}@${appHost}`,
@@ -68,6 +69,7 @@ function eventInput(details: BookingDetails, appHost: string, meetingUrl?: strin
     organizer: { name: host.name, email: host.email },
     // Collective co-hosts are invited to the organizer's event (TEAM-004).
     attendees: [...attendees.map((a) => ({ name: a.name, email: a.email })), ...coHosts(details).map((h) => ({ name: h.name, email: h.email }))],
+    hideGuests: et.seatsPerSlot !== null && !et.seatsShowAttendees,
     location: meetingUrl ?? b.locationValue ?? undefined,
     conference: kind === "google_meet" ? "google_meet" : kind === "ms_teams" ? "ms_teams" : undefined,
   };
@@ -233,6 +235,46 @@ export async function syncRescheduled(deps: IntegrationDeps, details: BookingDet
   const calendars = await deps.db.select({ id: connectedCalendar.id }).from(connectedCalendar).where(eq(connectedCalendar.userId, details.host.id));
   await invalidateBusyCache(deps.db, calendars.map((c) => c.id));
   return { meetingUrl: meetingUrl ?? gaps.meetingUrl, failures: [...failures, ...gaps.failures], retryable: retryable || gaps.retryable };
+}
+
+/**
+ * Runs one booking's calendar sync at a time (across workers), so concurrent seat changes never
+ * write an older guest list over a newer one. The transaction only holds the lock.
+ */
+export function withBookingLock<T>(deps: IntegrationDeps, bookingId: string, fn: () => Promise<T>): Promise<T> {
+  return deps.db.transaction(async (tx) => {
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(hashtext(${`booking-sync:${bookingId}`}))`);
+    return fn();
+  });
+}
+
+/**
+ * Rewrites an active booking's events with its current details and participants: a seat joining
+ * or leaving (EVT-012), or the host's "Sync to Google Calendar". Under the booking lock the
+ * booking is read again, so what is written is current. Existing events are updated in place;
+ * one that failed to be created (or predates the calendar connection) is created now.
+ */
+export function resyncBooking(deps: IntegrationDeps, bookingId: string): Promise<SyncOutcome> {
+  return withBookingLock(deps, bookingId, async () => {
+    const details = await findBookingDetails(deps, bookingId);
+    if (details?.booking.status !== "accepted") return { failures: [], retryable: false };
+    return syncRescheduled(deps, details, bookingId);
+  });
+}
+
+/**
+ * The host's "Sync to Google Calendar" on the bookings page. Null when the booking isn't an active
+ * one of this host's; `google` tells whether a Google Calendar event is now in sync.
+ */
+export async function resyncForHost(deps: IntegrationDeps, hostId: string, bookingId: string): Promise<(SyncOutcome & { google: boolean }) | null> {
+  const [own] = await deps.db
+    .select({ id: booking.id })
+    .from(booking)
+    .where(and(eq(booking.id, bookingId), isHostOf(hostId), eq(booking.status, "accepted")));
+  if (!own) return null;
+  const outcome = await resyncBooking(deps, bookingId);
+  const refs = await refsFor(deps, [bookingId]);
+  return { ...outcome, google: refs.some((r) => r.kind === "calendar" && r.provider === "google" && r.status === "synced") };
 }
 
 /** Cancellation: delete external events and meetings; best effort. */

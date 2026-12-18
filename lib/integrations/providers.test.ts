@@ -136,6 +136,7 @@ describe("Google Calendar adapter (INT-002, INT-008)", () => {
 
   it("updates, deletes (tolerating 404/410) and maps 401 to an auth error", async () => {
     const api = fakeApi({
+      [`GET ${G}/calendars/c/events/ev1`]: () => json({}),
       [`PATCH ${G}/calendars/`]: () => json({ id: "ev1" }),
       [`DELETE ${G}/calendars/c/events/gone`]: () => new Response(null, { status: 410 }),
       [`DELETE ${G}/calendars/c/events/ev1`]: () => new Response(null, { status: 204 }),
@@ -145,6 +146,30 @@ describe("Google Calendar adapter (INT-002, INT-008)", () => {
     await googleCalendar.deleteEvent!(ctx(api.fetch), "c", "ev1");
     await googleCalendar.deleteEvent!(ctx(api.fetch), "c", "gone");
     await expect(googleCalendar.listCalendars(ctx(api.fetch))).rejects.toMatchObject({ kind: "auth", status: 401 });
+  });
+
+  it("keeps guests' replies while the time stays and hides guests of seated events (EVT-012)", async () => {
+    const at = (ms: number) => ({ dateTime: new Date(ms).toISOString() });
+    const current = { start: at(event.start), end: at(event.end), attendees: [{ email: "Grace@x.test", responseStatus: "accepted" }] };
+    const api = fakeApi({
+      [`GET ${G}/calendars/c/events/ev1`]: () => json(current),
+      [`PATCH ${G}/calendars/c/events/ev1`]: () => json({ id: "ev1" }),
+    });
+    const seated = { ...event, hideGuests: true, attendees: [...event.attendees, { name: "Lin", email: "lin@x.test" }] };
+    await googleCalendar.updateEvent!(ctx(api.fetch), "c", "ev1", seated);
+    expect(api.calls[1].body).toMatchObject({
+      guestsCanSeeOtherGuests: false,
+      attendees: [
+        { email: "grace@x.test", displayName: "Grace", responseStatus: "accepted" },
+        { email: "lin@x.test", displayName: "Lin" },
+      ],
+    });
+    expect((api.calls[1].body as { attendees: object[] }).attendees[1]).not.toHaveProperty("responseStatus");
+
+    // A new time: no earlier replies are sent back.
+    await googleCalendar.updateEvent!(ctx(api.fetch), "c", "ev1", { ...event, start: event.start + 3_600_000, end: event.end + 3_600_000 });
+    expect(api.calls[3].body).toMatchObject({ guestsCanSeeOtherGuests: true, attendees: [{ email: "grace@x.test", displayName: "Grace" }] });
+    expect((api.calls[3].body as { attendees: object[] }).attendees[0]).not.toHaveProperty("responseStatus");
   });
 });
 

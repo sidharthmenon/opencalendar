@@ -30,7 +30,16 @@ export type BookingEmailEvent =
       series?: readonly BookingRow[];
     }
   | { kind: "rejected"; details: BookingDetails; rebookUrl?: string }
-  | { kind: "cancelled"; details: BookingDetails; rebookUrl?: string; skipHost?: boolean; seat?: AttendeeRow };
+  | {
+      kind: "cancelled";
+      details: BookingDetails;
+      rebookUrl?: string;
+      skipHost?: boolean;
+      seat?: AttendeeRow;
+      /** A seat leaving a booking that goes on: who took it out, and why (EVT-012). */
+      cancelledBy?: "host" | "attendee";
+      reason?: string;
+    };
 
 export const bookingLocation = (b: BookingDetails["booking"]) => b.locationValue ?? undefined;
 
@@ -195,8 +204,8 @@ export function buildBookingEmails(event: BookingEmailEvent, appUrl: string, now
             ...view,
             // A single seat leaving must not cancel the host's (still running) event.
             ...(!(seatOnly && r.audience === "host") && { ics: { method: "CANCEL" as const, content: bookingIcs(event.details, "CANCEL", appUrl, now, { viewer }) } }),
-            cancelledBy: b.cancelledBy ?? (event.seat ? "attendee" : "system"),
-            ...(b.cancellationReason && { reason: b.cancellationReason }),
+            cancelledBy: event.cancelledBy ?? b.cancelledBy ?? (event.seat ? "attendee" : "system"),
+            ...((event.reason || b.cancellationReason) && { reason: event.reason || b.cancellationReason! }),
             ...(r.audience === "attendee" && event.rebookUrl && { rebookUrl: event.rebookUrl }),
           },
         };

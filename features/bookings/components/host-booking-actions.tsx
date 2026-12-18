@@ -18,7 +18,7 @@ import { Label } from "@/components/ui/label";
 import { Spinner } from "@/components/ui/spinner";
 import { type ActionState, idle } from "@/lib/actions";
 import { cn } from "@/lib/cn";
-import { hostCancelAction, requestRescheduleAction } from "../server/host-actions";
+import { hostCancelAction, removeAttendeeAction, requestRescheduleAction } from "../server/host-actions";
 
 /** The design's small row button: 36px (44px touch target on phones). */
 const rowButton = "h-11 rounded-md px-3.5 text-sm md:h-9 md:text-[13px]";
@@ -72,6 +72,58 @@ function RequestReschedule({ bookingId, invitee, onSent }: { bookingId: string; 
             <Button type="submit" disabled={pending} className="h-10 rounded-md">
               {pending && <Spinner />}
               {pending ? "Sending…" : "Send email"}
+            </Button>
+          </AlertDialogFooter>
+        </form>
+      </AlertDialogContent>
+    </AlertDialog>
+  );
+}
+
+/**
+ * Takes one attendee out of an upcoming group meeting (EVT-012), after the host confirms. Says
+ * that they're emailed and the others stay booked, or that the last one cancels the meeting.
+ */
+export function RemoveAttendee({ bookingId, attendee, last }: { bookingId: string; attendee: Invitee & { id: string }; last: boolean }) {
+  const [state, action, pending] = useActionState<ActionState, FormData>(removeAttendeeAction, idle);
+  const inputId = `remove-reason-${attendee.id}`;
+  return (
+    <AlertDialog>
+      <AlertDialogTrigger asChild>
+        <Button
+          type="button"
+          variant="ghost"
+          className="h-11 shrink-0 rounded-md px-3 text-sm text-destructive hover:bg-destructive-soft hover:text-destructive md:h-8 md:text-[13px]"
+        >
+          Remove<span className="sr-only"> {attendee.name}</span>
+        </Button>
+      </AlertDialogTrigger>
+      <AlertDialogContent>
+        <AlertDialogHeader>
+          <AlertDialogTitle>Remove {attendee.name} from this meeting?</AlertDialogTitle>
+          <AlertDialogDescription>
+            {last
+              ? `${attendee.name} is the last attendee, so this cancels the meeting. They'll get a cancellation email.`
+              : `${attendee.name} (${attendee.email}) will get a cancellation email, and their seat opens up for someone else. Everyone else stays booked.`}
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+        <form action={action} className="flex flex-col gap-4">
+          <input type="hidden" name="bookingId" value={bookingId} />
+          <input type="hidden" name="attendeeId" value={attendee.id} />
+          <div className="flex flex-col gap-2">
+            <Label htmlFor={inputId}>Reason (optional, sent to {attendee.name})</Label>
+            <Input id={inputId} name="reason" maxLength={500} />
+          </div>
+          {state.status === "error" && (
+            <Alert variant="destructive">
+              <AlertDescription>{state.message}</AlertDescription>
+            </Alert>
+          )}
+          <AlertDialogFooter>
+            <AlertDialogCancel className="h-10 rounded-md">Keep {attendee.name}</AlertDialogCancel>
+            <Button type="submit" variant="destructive" disabled={pending} className="h-10 rounded-md">
+              {pending && <Spinner />}
+              {last ? "Remove and cancel meeting" : "Remove attendee"}
             </Button>
           </AlertDialogFooter>
         </form>

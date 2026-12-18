@@ -148,8 +148,10 @@ export const bookingProcessPayload = z.object({
   rebookUrl: url.optional(),
   /** Seated events (EVT-012): the seat that was added or cancelled; others aren't emailed. */
   seatAttendeeId: z.string().max(64).optional(),
-  /** The seat joined an existing booking: nothing to sync and no new workflows/webhooks. */
+  /** The seat joined an existing booking: its guest list is synced, no new workflows/webhooks. */
   seatJoined: z.boolean().optional(),
+  /** A seat left a booking that goes on: only its guest list is synced (emails went out already). */
+  seatLeft: z.boolean().optional(),
   /** Recurring series (EVT-013): `bookingId` is the first occurrence. */
   seriesId: z.string().max(64).optional(),
 });

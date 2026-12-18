@@ -1,5 +1,5 @@
 import { personalOf } from "@/features/event-types/server/service";
-import { and, asc, eq, inArray, notInArray } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, notInArray } from "drizzle-orm";
 import type { Database } from "@/db/client";
 import { connectedCalendar, credential, destinationCalendar, eventType, eventTypeConflictCalendar } from "@/db/schema";
 import { getProvider } from "@/lib/integrations/registry";
@@ -133,6 +133,16 @@ export type ConnectionView = {
   lastError: string | null;
   calendars: { id: string; name: string; color: string | null; readOnly: boolean; checkConflicts: boolean; isDestination: boolean }[];
 };
+
+/** The user has a working Google Calendar connection (shows "Sync to Google Calendar" on bookings). */
+export async function hasGoogleCalendar(db: Database, userId: string): Promise<boolean> {
+  const [row] = await db
+    .select({ id: credential.id })
+    .from(credential)
+    .where(and(eq(credential.userId, userId), eq(credential.provider, "google"), isNull(credential.invalidAt)))
+    .limit(1);
+  return Boolean(row);
+}
 
 export async function listConnections(db: Database, userId: string): Promise<ConnectionView[]> {
   const [creds, calendars, [destination]] = await Promise.all([

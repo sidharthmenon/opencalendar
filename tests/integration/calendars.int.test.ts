@@ -1,12 +1,14 @@
 import { eq, sql } from "drizzle-orm";
 import { afterAll, beforeEach, describe, expect, it } from "vitest";
-import { booking, bookingReference, credential, user } from "@/db/schema";
+import { booking, bookingReference, credential, destinationCalendar, user } from "@/db/schema";
 import { cancelBySystem, createBooking, findBookingById, getAvailableSlots } from "@/features/bookings/server/service";
 import { createBookingProcessHandler, RetrySyncError, stableJobId } from "@/jobs/booking-process";
+import { cancelSeat } from "@/features/bookings/server/decisions";
 import { getExternalBusy } from "@/features/calendars/server/busy";
 import {
   connectAccount,
   disconnectAccount,
+  hasGoogleCalendar,
   listConnections,
   setConflictCheck,
   setDestination,
@@ -14,7 +16,7 @@ import {
   syncCalendarList,
 } from "@/features/calendars/server/connections";
 import { type IntegrationDeps, withCredential } from "@/features/calendars/server/credentials";
-import { syncCancelled, syncCreated, syncRescheduled } from "@/features/calendars/server/sync";
+import { resyncForHost, syncCancelled, syncCreated, syncRescheduled } from "@/features/calendars/server/sync";
 import { DEFAULT_EVENT_TYPE, eventTypeFormSchema } from "@/features/event-types/schemas";
 import { createEventType, findPublicEventType, findPublicHost } from "@/features/event-types/server/service";
 import { ensureDefaultSchedule } from "@/features/schedules/server/service";
@@ -64,7 +66,7 @@ function deps(): IntegrationDeps {
 
 const googlePayload = (expiresAt = NOW + 3_600_000) => ({ accessToken: "at", refreshToken: "rt", expiresAt });
 
-async function setup(locations: { kind: string; value: string | null }[] = []) {
+async function setup(locations: { kind: string; value: string | null }[] = [], patch: Record<string, unknown> = {}) {
   await resetDatabase(db);
   await db.execute(sql`TRUNCATE "booking", "schedule", "event_type", "credential" CASCADE`);
   google = createFakeGoogle();
@@ -76,7 +78,7 @@ async function setup(locations: { kind: string; value: string | null }[] = []) {
   await createEventType(
     db,
     "h1",
-    eventTypeFormSchema.parse({ ...DEFAULT_EVENT_TYPE, title: "Intro", slug: "intro", minNoticeMinutes: 0, locations }),
+    eventTypeFormSchema.parse({ ...DEFAULT_EVENT_TYPE, title: "Intro", slug: "intro", minNoticeMinutes: 0, locations, ...patch }),
   );
   const host = (await findPublicHost(db, "hana"))!;
   const eventType = (await findPublicEventType(db, host.id, "intro"))!;
@@ -414,6 +416,159 @@ describe("booking.process job (retries, cancellation races)", () => {
     expect(again.failures).toEqual([]);
     expect(google.stats.inserts).toBe(1);
     expect(google.events.get("primary@example.com")![0].start.dateTime).toBe("2026-10-05T11:00:00.000Z");
+  });
+});
+
+describe("seated events in the host's calendar (EVT-012)", () => {
+  beforeEach(() => resetDatabase(db));
+
+  const T = Date.parse("2026-10-05T10:00:00Z");
+  const person = (n: number) => ({ name: `Seat ${n}`, email: `seat${n}@example.com`, timeZone: "UTC", locale: "en" });
+  const run = (sent: { to: string }[] = [], fetch = google.fetch) =>
+    createBookingProcessHandler({
+      db,
+      cipher: createCipher({ current: env.ENCRYPTION_KEY }),
+      appUrl: env.APP_URL,
+      authSecret: env.AUTH_SECRET,
+      integrations: { ...deps(), fetchFor: () => fetch },
+      enqueueEmail: async (email) => {
+        sent.push({ to: email.to });
+      },
+      enqueueJob: async () => undefined,
+    });
+  type Seat = Awaited<ReturnType<typeof book>>;
+  const seatJob = (s: Seat, retryCount = 0) => ({
+    id: `job-${s.seat!.id}-${retryCount}`,
+    data: { event: "created", bookingId: s.booking.id, seatAttendeeId: s.seat!.id, seatJoined: Boolean(s.joined) },
+    retryCount,
+    retryLimit: 5,
+  });
+  const seat = (s: Awaited<ReturnType<typeof setup>>, n: number) => book(s, T, { booker: person(n) });
+  const gEvent = () => {
+    const list = google.events.get("primary@example.com")!;
+    expect(list).toHaveLength(1);
+    return list[0];
+  };
+  const emails = () => (gEvent().attendees ?? []).map((a) => a.email);
+
+  it("adds every joining seat to the same event and hides guests from each other", async () => {
+    const s = await setup([], { seatsPerSlot: 3 });
+    const a = await seat(s, 1);
+    await run()([seatJob(a)]);
+    const b = await seat(s, 2);
+    expect(b.joined).toBe(true);
+    await run()([seatJob(b)]);
+    expect(google.stats.inserts).toBe(1);
+    expect(emails()).toEqual(["seat1@example.com", "seat2@example.com"]);
+    expect(gEvent().guestsCanSeeOtherGuests).toBe(false);
+  });
+
+  it("lets guests see each other when the event type allows it", async () => {
+    const s = await setup([], { seatsPerSlot: 3, seatsShowAttendees: true });
+    await run()([seatJob(await seat(s, 1))]);
+    await run()([seatJob(await seat(s, 2))]);
+    expect(gEvent().guestsCanSeeOtherGuests).toBe(true);
+  });
+
+  it("keeps replies of people already on the event", async () => {
+    const s = await setup([], { seatsPerSlot: 3 });
+    await run()([seatJob(await seat(s, 1))]);
+    gEvent().attendees![0].responseStatus = "accepted"; // seat 1 accepted in Gmail
+    await run()([seatJob(await seat(s, 2))]);
+    expect(gEvent().attendees!.map((a) => [a.email, a.responseStatus ?? "needsAction"])).toEqual([
+      ["seat1@example.com", "accepted"],
+      ["seat2@example.com", "needsAction"],
+    ]);
+  });
+
+  it("removes a cancelled seat and keeps the event for the others", async () => {
+    const s = await setup([], { seatsPerSlot: 3 });
+    const a = await seat(s, 1);
+    await run()([seatJob(a)]);
+    const b = await seat(s, 2);
+    await run()([seatJob(b)]);
+    const left = await cancelSeat(db, { uid: b.booking.uid, token: b.token, now });
+    expect(left.bookingCancelled).toBe(false);
+    const sent: { to: string }[] = [];
+    await run(sent)([{ id: "left", data: { event: "cancelled", bookingId: b.booking.id, seatLeft: true }, retryCount: 0, retryLimit: 5 }]);
+    expect(emails()).toEqual(["seat1@example.com"]);
+    expect(sent).toEqual([]); // the seat's cancellation emails went out with the cancellation itself
+    expect(google.stats.deletes).toBe(0);
+  });
+
+  it("creates the event with every seat when the first seat's sync had failed", async () => {
+    const s = await setup([], { seatsPerSlot: 3 });
+    const a = await seat(s, 1);
+    google.failOnce(400);
+    await run()([seatJob(a)]);
+    expect(google.events.get("primary@example.com")).toHaveLength(0);
+    await run()([seatJob(await seat(s, 2))]);
+    expect(emails()).toEqual(["seat1@example.com", "seat2@example.com"]);
+    expect(await db.select().from(bookingReference)).toHaveLength(1);
+  });
+
+  it("a seat joining while another seat's sync runs is not lost", async () => {
+    const s = await setup([], { seatsPerSlot: 3 });
+    await run()([seatJob(await seat(s, 1))]);
+    const b = await seat(s, 2);
+    let third: Promise<void> | undefined;
+    // Seat 3 books, and its job starts, just before seat 2's job writes its (older) guest list.
+    const racing: typeof google.fetch = async (url, init) => {
+      if ((init?.method ?? "GET") === "PATCH" && !third) {
+        third = run([], racing)([seatJob(await seat(s, 3))]);
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      return google.fetch(url, init);
+    };
+    await run([], racing)([seatJob(b)]);
+    await third;
+    expect(emails()).toEqual(["seat1@example.com", "seat2@example.com", "seat3@example.com"]);
+  });
+});
+
+describe("Sync to Google Calendar on the bookings page", () => {
+  beforeEach(() => resetDatabase(db));
+  const T = Date.parse("2026-10-05T10:00:00Z");
+
+  it("rewrites the event with the booking's current details and participants", async () => {
+    const s = await setup();
+    const created = await book(s, T, { notes: "Agenda" });
+    await syncCreated(deps(), (await findBookingById(db, created.booking.id))!);
+    expect(await hasGoogleCalendar(db, "h1")).toBe(true);
+    // Edited by hand in Google meanwhile.
+    Object.assign(google.events.get("primary@example.com")![0], { summary: "Edited", attendees: [] });
+
+    const out = await resyncForHost(deps(), "h1", created.booking.id);
+    expect(out).toMatchObject({ failures: [], google: true });
+    const [ev] = google.events.get("primary@example.com")!;
+    expect(ev).toMatchObject({ summary: created.booking.title, description: "Agenda", attendees: [{ email: "grace@example.com", displayName: "Grace" }] });
+    expect(google.stats).toMatchObject({ inserts: 1, patches: 1 });
+  });
+
+  it("creates the event when it was never made, e.g. booked before Google was connected", async () => {
+    const s = await setup();
+    const created = await book(s, T);
+    expect(await resyncForHost(deps(), "h1", created.booking.id)).toMatchObject({ failures: [], google: true });
+    expect(google.events.get("primary@example.com")).toHaveLength(1);
+  });
+
+  it("reports when there is no Google calendar to write to", async () => {
+    const s = await setup();
+    const created = await book(s, T);
+    await db.delete(destinationCalendar);
+    expect(await resyncForHost(deps(), "h1", created.booking.id)).toMatchObject({ failures: [], google: false });
+    expect(google.stats.inserts).toBe(0);
+  });
+
+  it("only works for the host's own active bookings", async () => {
+    const s = await setup();
+    const created = await book(s, T);
+    await db.insert(user).values({ id: "h2", name: "Other", email: "other@example.com", username: "other", emailVerified: true, timeZone: "UTC" });
+    expect(await resyncForHost(deps(), "h2", created.booking.id)).toBeNull();
+    expect(await hasGoogleCalendar(db, "h2")).toBe(false);
+    await cancelBySystem(db, { bookingId: created.booking.id, reason: "test", now });
+    expect(await resyncForHost(deps(), "h1", created.booking.id)).toBeNull();
+    expect(google.stats.inserts).toBe(0);
   });
 });
 

@@ -13,13 +13,18 @@ type Cred = OAuthCredential;
 
 const enc = encodeURIComponent;
 
-function eventBody(e: CalendarEventInput) {
+/** `replies`: responseStatus by lowercased email, kept for people already on the event. */
+function eventBody(e: CalendarEventInput, replies = new Map<string, string>()) {
   return {
     summary: e.title,
     description: e.description,
     start: { dateTime: new Date(e.start).toISOString(), timeZone: e.timeZone },
     end: { dateTime: new Date(e.end).toISOString(), timeZone: e.timeZone },
-    attendees: e.attendees.map((a) => ({ email: a.email, displayName: a.name })),
+    attendees: e.attendees.map((a) => {
+      const responseStatus = replies.get(a.email.toLowerCase());
+      return { email: a.email, displayName: a.name, ...(responseStatus && { responseStatus }) };
+    }),
+    guestsCanSeeOtherGuests: !e.hideGuests,
     ...(e.location && { location: e.location }),
     reminders: { useDefault: true },
   };
@@ -124,9 +129,22 @@ export const googleCalendar: CalendarAdapter<Cred> = {
   },
 
   async updateEvent(ctx, calendarId, externalId, e) {
-    const url = `${API}/calendars/${enc(calendarId)}/events/${enc(externalId)}?conferenceDataVersion=1&sendUpdates=none`;
+    const eventUrl = `${API}/calendars/${enc(calendarId)}/events/${enc(externalId)}`;
+    // A patch replaces the whole guest list, replies included. While the time stays the same (a
+    // seat joining or leaving, EVT-012) current replies are sent back; a new time sends none.
+    const current = await ensureOk(
+      await ctx.fetch(`${eventUrl}?fields=start,end,attendees(email,responseStatus)`, { headers: bearer(ctx.credential) }),
+      "Google events.get",
+    );
+    const was = (await current.json()) as Pick<GoogleEvent, "start" | "end"> & { attendees?: { email?: string; responseStatus?: string }[] };
+    const sameTime = toMs(was.start, e.timeZone) === e.start && toMs(was.end, e.timeZone) === e.end;
+    const replies = new Map(sameTime ? (was.attendees ?? []).flatMap((a) => (a.email && a.responseStatus ? [[a.email.toLowerCase(), a.responseStatus] as const] : [])) : []);
     const res = await ensureOk(
-      await ctx.fetch(url, { method: "PATCH", headers: bearer(ctx.credential, { "content-type": "application/json" }), body: JSON.stringify(eventBody(e)) }),
+      await ctx.fetch(`${eventUrl}?conferenceDataVersion=1&sendUpdates=none`, {
+        method: "PATCH",
+        headers: bearer(ctx.credential, { "content-type": "application/json" }),
+        body: JSON.stringify(eventBody(e, replies)),
+      }),
       "Google events.patch",
     );
     const json = (await res.json()) as Parameters<typeof meetingUrl>[0] & { id: string };

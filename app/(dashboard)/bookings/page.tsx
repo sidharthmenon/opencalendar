@@ -16,6 +16,7 @@ import {
   type HostBooking,
   listHostBookings,
 } from "@/features/bookings/server/service";
+import { hasGoogleCalendar } from "@/features/calendars/server/connections";
 import { listEventTypes } from "@/features/event-types/server/service";
 import { addDays, localDateOf, parseDate, wallToUtc } from "@/lib/availability/tz";
 import { listMyTeams } from "@/features/teams/server/service";
@@ -28,6 +29,8 @@ export const metadata: Metadata = { title: "Bookings" };
 
 const NOTICES: Record<string, string> = {
   cancelled: "Booking cancelled. The invitee has been notified.",
+  attendee_removed: "Attendee removed. They've been emailed, and everyone else stays booked.",
+  last_attendee_removed: "That was the last attendee, so the meeting is cancelled. They've been emailed.",
 };
 
 /** Radix Select items need a non-empty value; this one submits "all event types". */
@@ -83,11 +86,12 @@ export default async function BookingsPage({ searchParams }: PageProps<"/booking
   const from = isoParam(params.from);
   const to = isoParam(params.to);
   const filter = { eventTypeId, team: teamFilter, from: dayStart(from, tz), to: dayStart(to, tz, true), now };
-  const [bookings, counts, eventTypes, teams] = await Promise.all([
+  const [bookings, counts, eventTypes, teams, googleLinked] = await Promise.all([
     listHostBookings(db, user.id, { ...filter, tab }),
     countHostBookings(db, user.id, filter),
     listEventTypes(db, user.id),
     listMyTeams(db, user.id),
+    hasGoogleCalendar(db, user.id),
   ]);
   const current = Object.fromEntries(
     Object.entries(params).filter(
@@ -209,6 +213,7 @@ export default async function BookingsPage({ searchParams }: PageProps<"/booking
                     now={now}
                     isNext={b.id === nextId}
                     defaultOpen={b.id === bookings[0].id}
+                    googleLinked={googleLinked}
                   />
                 ))}
               </ul>

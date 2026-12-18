@@ -116,14 +116,48 @@ export async function findSeat(db: Database, bookingId: string, token: string | 
   return seat ?? null;
 }
 
+export type SeatHook = (tx: Tx, row: BookingRow, seat: AttendeeRow, bookingCancelled: boolean) => Promise<void>;
+type SeatResult = { booking: BookingRow; seatId: string; bookingCancelled: boolean };
+
+/** A seat can only leave a booking that is still on and hasn't ended. */
+function assertSeatOpen(row: BookingRow, now: number) {
+  if (!(ACTIVE as readonly string[]).includes(row.status)) throw new BookingFailure("ALREADY_CANCELLED");
+  if (row.endAt.getTime() <= now) throw new BookingFailure("IN_PAST");
+}
+
+/** Takes `seat` out of the locked `row`. The last seat cancels the whole booking instead, as `by`. */
+async function dropSeat(tx: Tx, row: BookingRow, seat: AttendeeRow, by: "attendee" | "host", input: { reason?: string; now: number; onCommit?: SeatHook }): Promise<SeatResult> {
+  const remaining = await tx.select({ id: attendee.id }).from(attendee).where(and(eq(attendee.bookingId, row.id), eq(attendee.isGuest, false)));
+  const last = remaining.length <= 1;
+  let next = row;
+  if (last) {
+    await deactivate(tx, row.id);
+    [next] = await tx
+      .update(booking)
+      .set({
+        status: "cancelled",
+        manageTokenSealed: null,
+        cancelledBy: by,
+        cancellationReason: input.reason || null,
+        cancelledAt: new Date(input.now),
+        sequence: row.sequence + 1,
+      })
+      .where(eq(booking.id, row.id))
+      .returning();
+  } else {
+    await tx.delete(attendee).where(eq(attendee.id, seat.id));
+    // A higher SEQUENCE makes the seat's CANCEL apply in calendar clients (RFC 5546).
+    [next] = await tx.update(booking).set({ sequence: row.sequence + 1 }).where(eq(booking.id, row.id)).returning();
+  }
+  await input.onCommit?.(tx, next, seat, last);
+  return { booking: next, seatId: seat.id, bookingCancelled: last };
+}
+
 /**
  * EVT-012: an attendee gives up their seat. The last seat cancels the whole booking, which the
  * caller learns from `bookingCancelled`.
  */
-export async function cancelSeat(
-  db: Database,
-  input: { uid: string; token: string; now: number; onCommit?: (tx: Tx, row: BookingRow, seat: AttendeeRow, bookingCancelled: boolean) => Promise<void> },
-): Promise<{ booking: BookingRow; seatId: string; bookingCancelled: boolean }> {
+export async function cancelSeat(db: Database, input: { uid: string; token: string; now: number; onCommit?: SeatHook }): Promise<SeatResult> {
   return refreshDisplay(db.transaction(async (tx) => {
     const [row] = await tx.select().from(booking).where(eq(booking.uid, input.uid)).for("update");
     if (!row) throw new BookingFailure("NOT_FOUND");
@@ -132,27 +166,32 @@ export async function cancelSeat(
       .from(attendee)
       .where(and(eq(attendee.bookingId, row.id), eq(attendee.seatTokenHash, hashToken(input.token))));
     if (!seat) throw new BookingFailure("NOT_FOUND");
-    if (!(ACTIVE as readonly string[]).includes(row.status)) throw new BookingFailure("ALREADY_CANCELLED");
-    if (row.endAt.getTime() <= input.now) throw new BookingFailure("IN_PAST");
+    assertSeatOpen(row, input.now);
     const policy = await policyFor(tx, row.eventTypeId);
     if (policy && !attendeeMayCancel(policy, row.startAt.getTime(), input.now)) throw new BookingFailure("NOT_ALLOWED");
-    const remaining = await tx.select({ id: attendee.id }).from(attendee).where(and(eq(attendee.bookingId, row.id), eq(attendee.isGuest, false)));
-    const last = remaining.length <= 1;
-    let next = row;
-    if (last) {
-      await deactivate(tx, row.id);
-      [next] = await tx
-        .update(booking)
-        .set({ status: "cancelled", manageTokenSealed: null, cancelledBy: "attendee", cancelledAt: new Date(input.now), sequence: row.sequence + 1 })
-        .where(eq(booking.id, row.id))
-        .returning();
-    } else {
-      await tx.delete(attendee).where(eq(attendee.id, seat.id));
-      // A higher SEQUENCE makes the seat's CANCEL apply in calendar clients (RFC 5546).
-      [next] = await tx.update(booking).set({ sequence: row.sequence + 1 }).where(eq(booking.id, row.id)).returning();
-    }
-    await input.onCommit?.(tx, next, seat, last);
-    return { booking: next, seatId: seat.id, bookingCancelled: last };
+    return dropSeat(tx, row, seat, "attendee", input);
+  }));
+}
+
+/**
+ * EVT-012: the host takes one attendee out of a group meeting. The event type's cancellation
+ * policy binds attendees only. The last seat cancels the meeting, as the host.
+ */
+export async function removeSeatByHost(
+  db: Database,
+  input: { hostId: string; bookingId: string; attendeeId: string; reason?: string; now: number; onCommit?: SeatHook },
+): Promise<SeatResult> {
+  return refreshDisplay(db.transaction(async (tx) => {
+    const [row] = await tx.select().from(booking).where(and(eq(booking.id, input.bookingId), isHostOf(input.hostId))).for("update");
+    if (!row) throw new BookingFailure("NOT_FOUND");
+    if (!(await policyFor(tx, row.eventTypeId))?.seatsPerSlot) throw new BookingFailure("NOT_ALLOWED");
+    const [seat] = await tx
+      .select()
+      .from(attendee)
+      .where(and(eq(attendee.id, input.attendeeId), eq(attendee.bookingId, row.id), eq(attendee.isGuest, false)));
+    if (!seat) throw new BookingFailure("NOT_FOUND");
+    assertSeatOpen(row, input.now);
+    return dropSeat(tx, row, seat, "host", input);
   }));
 }
 

@@ -4,7 +4,7 @@ import { booking } from "@/db/schema";
 import { type BookingEmailEvent, buildBookingEmails } from "@/features/bookings/server/notifications";
 import { type BookingDetails, type BookingRow, findBookingById } from "@/features/bookings/server/service";
 import type { IntegrationDeps } from "@/features/calendars/server/credentials";
-import { type SyncOutcome, syncCancelled, syncCreated, syncRescheduled } from "@/features/calendars/server/sync";
+import { type SyncOutcome, syncCancelled, syncCreated, resyncBooking, syncRescheduled, withBookingLock } from "@/features/calendars/server/sync";
 import type { Cipher } from "@/lib/crypto/encryption";
 import { stableJobId } from "@/lib/jobs/job-id";
 import { type BookingProcessPayload, bookingProcessPayload, type EmailRequest } from "@/lib/jobs/queues";
@@ -58,14 +58,14 @@ async function syncOne(deps: BookingProcessDeps, payload: BookingProcessPayload,
   return { failures: [], retryable: false }; // requested / rejected: nothing in external calendars
 }
 
-/** Calendar/meeting sync per affected booking. Seat joins need none (the event exists). */
+/** Calendar/meeting sync per affected booking; a seat change only updates the guest list. */
 async function sync(deps: BookingProcessDeps, payload: BookingProcessPayload, rows: BookingDetails[]): Promise<SyncOutcome> {
-  if (payload.seatJoined) return { failures: [], retryable: false };
+  if (payload.seatJoined || payload.seatLeft) return resyncBooking(deps.integrations, payload.bookingId);
   const failures: string[] = [];
   let retryable = false;
   for (const details of rows) {
     try {
-      const one = await syncOne(deps, payload, details);
+      const one = await withBookingLock(deps.integrations, details.booking.id, () => syncOne(deps, payload, details));
       failures.push(...one.failures);
       retryable ||= one.retryable;
     } catch (error) {
@@ -147,9 +147,10 @@ export function createBookingProcessHandler(deps: BookingProcessDeps) {
       if (outcome.retryable && !lastAttempt) throw new RetrySyncError(outcome.failures.length);
 
       const series = payload.seriesId ? all.map((d) => d.booking) : undefined;
-      await sendEmails(deps, payload, emailEvent(deps, payload, details, series, now()), lastAttempt);
-      // Seat joins don't restart the booking's workflows or webhooks (EVT-012).
-      if (!payload.seatJoined) {
+      // A leaving seat's emails were sent with the cancellation (its attendee row is gone now).
+      if (!payload.seatLeft) await sendEmails(deps, payload, emailEvent(deps, payload, details, series, now()), lastAttempt);
+      // Seat changes don't restart the booking's workflows or webhooks (EVT-012).
+      if (!payload.seatJoined && !payload.seatLeft) {
         await scheduleEffects({ db: deps.db, enqueueJob: deps.enqueueJob, now }, payload.event, all.map((d) => d.booking));
       }
       logger.info("booking.processed", { jobId: job.id, bookingEvent: payload.event, syncFailures: outcome.failures.length });

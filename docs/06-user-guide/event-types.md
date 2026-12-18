@@ -150,6 +150,8 @@ Seats let several people book the same time slot (group events, workshops). The 
 2. Optionally tick **Attendees can see each other**.
 3. Click **Save changes**.
 
+The event in your destination calendar lists every seat. A seat that cancels is removed from it; the others stay. On Google Calendar, guests can't see each other unless **Attendees can see each other** is ticked.
+
 **Limitations:**
 - Seats can't be combined with recurring bookings or requiring confirmation.
 - Booked seats can't be rescheduled; cancel the seat and book again instead.

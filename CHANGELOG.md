@@ -8,6 +8,21 @@ image and restart"; migrations run automatically (see
 
 ## [Unreleased]
 
+### Added
+- **Remove one attendee from a group meeting** on the Bookings page. The attendee gets a
+  cancellation email with your reason and is taken off the calendar event; everyone else stays
+  booked. Group meetings now show who's coming and how many seats are taken, and their details
+  list every attendee with their notes and answers.
+- **Sync to Google Calendar** on the Bookings page: when Google Calendar is connected, each
+  confirmed booking has a button that rewrites its Google event with the booking's current
+  details and participants, creating the event if it's missing.
+
+### Fixed
+- **Seated (group) events showed only the first person** in the host's connected calendar.
+  Every seat is now added to the same event, and a seat that cancels is removed while the others
+  stay. On Google Calendar, guests can't see each other unless the event type allows it
+  (**Attendees can see each other**), and guests who already replied keep their reply.
+
 ## [1.3.1] - 2026-11-04
 
 ### Fixed

@@ -51,6 +51,8 @@ Each booking card shows:
 - "Part of a recurring series", for recurring bookings.
 - The meeting location.
 - "Calendar sync failed for this booking", if the booking couldn't be written to your calendar.
+
+Group meetings (event types with seats) show the first attendees' initials, "Grace and 2 others", and how many seats are taken (for example **3 of 5 seats**). Their details list every attendee with their email, notes and answers.
 - Who cancelled it and why, or that it was rescheduled or rejected.
 
 ## Manage upcoming bookings
@@ -58,6 +60,7 @@ Each booking card shows:
 For bookings in the **Upcoming** tab:
 
 - **Cancel** — Enter a reason (sent to the attendee) and click **Cancel booking**. The booking is cancelled and the attendee is notified by email.
+- **Remove** (group meetings) — Next to an attendee in the list. Confirm in the dialog, optionally with a reason. That attendee gets a cancellation email and is taken off your calendar event; their seat opens up again and everyone else stays booked. Removing the last attendee cancels the meeting.
 - **Request reschedule** — Asks the attendee to choose a new date and time. A dialog explains that the attendee will get an email with a link to pick a new time; optionally add a message, then click **Send email** to confirm (or **Don't send**). The booking is **not cancelled**: it keeps its time and shows **New time requested** until the attendee picks a new one, then it moves and everyone gets the updated invitation. If they don't respond, the meeting stays as booked — cancel it yourself if you can't attend. Not available for recurring series, seated events, or event types with online rescheduling turned off.
 
 ## Approve or reject pending bookings
@@ -116,6 +119,8 @@ When you have a destination calendar, each confirmed booking is written to it as
 If a booking is rescheduled, the calendar event is updated. If it's cancelled, the event is deleted.
 
 If a booking couldn't be written to your calendar, its card says "Calendar sync failed for this booking". If a calendar connection stops working, a banner at the top of the dashboard asks you to reconnect it.
+
+When Google Calendar is connected, every confirmed booking (in **Upcoming** and **Past**) has a **Sync to Google Calendar** button in its details (expand the booking to see it). It rewrites the booking's Google event with the booking's current details and participants, and creates the event if it's missing (for example, the booking was made before you connected Google). The result shows under the button.
 
 ## Notifications and emails
 

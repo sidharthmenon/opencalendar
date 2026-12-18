@@ -5,7 +5,17 @@ import type { FetchLike } from "@/lib/integrations/types";
  * tests through the injectable `fetchFor`. They implement just the endpoints our adapters call.
  */
 
-type GEvent = { id: string; iCalUID?: string; summary?: string; start: { dateTime: string }; end: { dateTime: string }; hangoutLink?: string; transparency?: string };
+type GEvent = {
+  id: string;
+  iCalUID?: string;
+  summary?: string;
+  start: { dateTime: string };
+  end: { dateTime: string };
+  hangoutLink?: string;
+  transparency?: string;
+  attendees?: { email: string; displayName?: string; responseStatus?: string }[];
+  guestsCanSeeOtherGuests?: boolean;
+};
 
 export function createFakeGoogle() {
   let generatedIds = 0;

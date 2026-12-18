@@ -37,6 +37,8 @@ export interface CalendarEventInput {
   timeZone: string;
   organizer: { name: string; email: string };
   attendees: { name: string; email: string }[];
+  /** Seated events: guests can't see each other (EVT-012). */
+  hideGuests?: boolean;
   location?: string;
   conference?: "google_meet" | "ms_teams";
 }
